@@ -176,7 +176,12 @@ send_notif() {
             fi
         fi
     done
-    cmd notification post -i @android:drawable/stat_sys_warning -S bigtext -t "$1" 'autoshutdown' "$2" >/dev/null 2>&1
+    # Avoid bare root `cmd notification post` (exits 0 on Android 14+ without posting)
+    if [ "$(id -u)" -ne 0 ]; then
+        cmd notification post -i @android:drawable/stat_sys_warning -S bigtext -t "$1" 'autoshutdown' "$2" >/dev/null 2>&1
+        return $?
+    fi
+    return 1
 }
 
 is_screen_on() {
@@ -566,6 +571,7 @@ run_daemon() {
                 WARN_REMAINING="$WARN_TIME"
                 ABORT_SHUTDOWN=0
                 ABORT_REASON=""
+                [ "$ENABLE_NOTIFICATIONS" -eq 1 ] && grant_notif_perms
 
                 while [ "$WARN_REMAINING" -gt 0 ]; do
                     if [ -f "$RELOAD_FILE" ]; then
@@ -575,7 +581,6 @@ run_daemon() {
                     WAKE_PENDING=0
 
                     write_atomic "$WARN_FILE" "$WARN_REMAINING"
-                    grant_notif_perms
                     send_notif "SHUTDOWN IMMINENT" "Shutting down in ${WARN_REMAINING}s! Touch screen or unlock to cancel." || true
 
                     _step=5

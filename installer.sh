@@ -123,11 +123,13 @@ if [ "$MODE" = "module" ]; then
     [ -d "$MOD_DIR/webroot" ] && chmod 644 "$MOD_DIR/webroot"/* 2>/dev/null || true
     chown -R 0:0 "$MOD_DIR" 2>/dev/null || true
 
-    if [ -f "/data/adb/service.d/auto_shutdown.sh" ]; then
-        /system/bin/sh "/data/adb/service.d/auto_shutdown.sh" stop >/dev/null 2>&1 || true
-        rm -f "/data/adb/service.d/auto_shutdown.sh"
-        echo "[+] Removed legacy /data/adb/service.d/auto_shutdown.sh"
-    fi
+    for _legacy in /data/adb/service.d/auto_shutdown.sh /data/adb/service.d/asds.sh; do
+        if [ -f "$_legacy" ] && grep -qiE "auto-shutdown|shutdown_timer" "$_legacy" 2>/dev/null; then
+            /system/bin/sh "$_legacy" stop >/dev/null 2>&1 || true
+            rm -f "$_legacy"
+            echo "[+] Removed legacy $_legacy"
+        fi
+    done
 
     if [ -d "/data/adb/ksu" ]; then
         install_cli_wrapper "/data/adb/ksu/bin" "$MOD_DIR/auto_shutdown.sh"

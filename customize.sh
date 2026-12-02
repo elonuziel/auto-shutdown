@@ -56,12 +56,14 @@ else
     ui_print "- Preserving existing configuration at $CONFIG_FILE"
 fi
 
-# 2. Clean up legacy service.d / manual installation to prevent duplicate daemons
-if [ -f "/data/adb/service.d/auto_shutdown.sh" ]; then
-    ui_print "- Removing legacy /data/adb/service.d/auto_shutdown.sh"
-    /system/bin/sh /data/adb/service.d/auto_shutdown.sh stop >/dev/null 2>&1 || true
-    rm -f /data/adb/service.d/auto_shutdown.sh
-fi
+# 2. Clean up legacy service.d / manual installations to prevent duplicate daemons
+for _legacy in /data/adb/service.d/auto_shutdown.sh /data/adb/service.d/asds.sh; do
+    if [ -f "$_legacy" ] && grep -qiE "auto-shutdown|shutdown_timer" "$_legacy" 2>/dev/null; then
+        ui_print "- Removing legacy $_legacy"
+        /system/bin/sh "$_legacy" stop >/dev/null 2>&1 || true
+        rm -f "$_legacy"
+    fi
+done
 
 if [ -L "/data/local/tmp/asds" ]; then
     rm -f /data/local/tmp/asds
