@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # =============================================================================
-# KernelSU / APatch / Magisk Installer Hook (customize.sh)
+# KernelSU / BakaSU / APatch / Magisk Installer Hook (customize.sh)
 # Sourced by the module installer inside $MODPATH.
 # =============================================================================
 
@@ -9,13 +9,13 @@ SKIPUNZIP=0
 ui_print "************************************************"
 ui_print "   Auto-Shutdown Daemon (ASDS) v2.2.0           "
 if [ "$KSU" = "true" ]; then
-    ui_print "   Environment: KernelSU (${KSU_VER:-unknown})  "
+    ui_print "   Environment: KernelSU / BakaSU (${KSU_VER:-ok})"
 elif [ "$APATCH" = "true" ]; then
-    ui_print "   Environment: APatch (${APATCH_VER:-unknown}) "
+    ui_print "   Environment: APatch (${APATCH_VER:-ok})"
 elif [ -n "$MAGISK_VER" ]; then
-    ui_print "   Environment: Magisk ($MAGISK_VER)            "
+    ui_print "   Environment: Magisk ($MAGISK_VER)"
 else
-    ui_print "   Environment: Generic Root Module             "
+    ui_print "   Environment: Generic Root Module"
 fi
 ui_print "************************************************"
 
@@ -68,22 +68,20 @@ if [ -L "/data/local/tmp/asds" ]; then
 fi
 
 # 3. Set explicit permissions (NOTE: never modify $MODPATH/webroot permissions!)
-ui_print "- Setting module script and binary permissions"
+ui_print "- Setting module script permissions"
 set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
 set_perm "$MODPATH/auto_shutdown.sh" 0 0 0755
-set_perm_recursive "$MODPATH/system" 0 2000 0755 0755
 
-# 4. Install wrapper in KernelSU / APatch bin dir so 'asds' works without metamodule overlayfs
-install_bin_wrapper() {
-    _bindir="$1"
-    [ -d "$_bindir" ] || return 0
-    _target="$_bindir/asds"
+# 4. Install 'asds' CLI wrapper without triggering KernelSU/BakaSU metamodule prompts
+write_asds_wrapper() {
+    _target="$1"
     rm -f "$_target"
     cat > "$_target" << 'EOF'
 #!/system/bin/sh
 unset ASH_STANDALONE
+export PATH="/system/bin:/system/xbin:/vendor/bin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
 if [ -f "/data/adb/modules/auto_shutdown/auto_shutdown.sh" ]; then
     SCRIPT="/data/adb/modules/auto_shutdown/auto_shutdown.sh"
 elif [ -f "/data/adb/modules_update/auto_shutdown/auto_shutdown.sh" ]; then
@@ -96,15 +94,33 @@ exec /system/bin/sh "$SCRIPT" "$@"
 EOF
     chmod 755 "$_target"
     chown 0:0 "$_target" 2>/dev/null || true
-    ui_print "- Installed CLI wrapper at $_target"
+    ui_print "- Installed CLI command at $_target"
 }
 
-if [ "$KSU" = "true" ] || [ -d "/data/adb/ksu/bin" ]; then
-    install_bin_wrapper "/data/adb/ksu/bin"
+INSTALLED_CLI=0
+if [ "$KSU" = "true" ] || [ -d "/data/adb/ksu" ]; then
+    mkdir -p "/data/adb/ksu/bin"
+    write_asds_wrapper "/data/adb/ksu/bin/asds"
+    INSTALLED_CLI=1
 fi
 
-if [ "$APATCH" = "true" ] || [ -d "/data/adb/ap/bin" ]; then
-    install_bin_wrapper "/data/adb/ap/bin"
+if [ "$APATCH" = "true" ] || [ -d "/data/adb/ap" ]; then
+    mkdir -p "/data/adb/ap/bin"
+    write_asds_wrapper "/data/adb/ap/bin/asds"
+    INSTALLED_CLI=1
+fi
+
+# Only create $MODPATH/system/bin/asds on Magisk (not KernelSU/APatch, to avoid metamodule prompts)
+if [ -n "$MAGISK_VER" ] && [ "$KSU" != "true" ] && [ "$APATCH" != "true" ]; then
+    mkdir -p "$MODPATH/system/bin"
+    write_asds_wrapper "$MODPATH/system/bin/asds"
+    set_perm_recursive "$MODPATH/system" 0 2000 0755 0755
+    INSTALLED_CLI=1
+fi
+
+if [ "$INSTALLED_CLI" -eq 0 ]; then
+    mkdir -p "/data/local/tmp"
+    write_asds_wrapper "/data/local/tmp/asds"
 fi
 
 ui_print "************************************************"

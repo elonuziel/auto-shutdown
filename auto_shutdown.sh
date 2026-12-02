@@ -134,14 +134,49 @@ get_last_user_activity() {
         }
 }
 
+is_notif_ready() {
+    if command -v service >/dev/null 2>&1; then
+        _svc=$(service check notification 2>/dev/null)
+        case "$_svc" in
+            *found*)
+                case "$_svc" in
+                    *"not found"*) return 1 ;;
+                esac
+                ;;
+            *) return 1 ;;
+        esac
+    fi
+    _ce=$(getprop sys.user.0.ce_available 2>/dev/null)
+    if [ -n "$_ce" ] && [ "$_ce" != "true" ] && [ "$_ce" != "1" ]; then
+        return 1
+    fi
+    return 0
+}
+
+grant_notif_perms() {
+    pm grant com.android.shell android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+    cmd appops set com.android.shell POST_NOTIFICATION allow >/dev/null 2>&1 || true
+}
+
 send_notif() {
     [ "$ENABLE_NOTIFICATIONS" -eq 1 ] || return 0
     _title=$(sh_quote "$1")
     _body=$(sh_quote "$2")
     _cmd="cmd notification post -i @android:drawable/stat_sys_warning -S bigtext -t $_title 'autoshutdown' $_body"
-    su 2000 -c "$_cmd" >/dev/null 2>&1 \
-        || su 2000 "$SH_BIN" -c "$_cmd" >/dev/null 2>&1 \
-        || cmd notification post -i @android:drawable/stat_sys_warning -S bigtext -t "$1" 'autoshutdown' "$2" >/dev/null 2>&1
+    if su 2000 -c "$_cmd" >/dev/null 2>&1; then
+        return 0
+    fi
+    if su shell -c "$_cmd" >/dev/null 2>&1; then
+        return 0
+    fi
+    for _bb in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox "$(command -v busybox 2>/dev/null)"; do
+        if [ -n "$_bb" ] && [ -x "$_bb" ]; then
+            if "$_bb" setuidgid 2000 "$SH_BIN" -c "$_cmd" >/dev/null 2>&1; then
+                return 0
+            fi
+        fi
+    done
+    cmd notification post -i @android:drawable/stat_sys_warning -S bigtext -t "$1" 'autoshutdown' "$2" >/dev/null 2>&1
 }
 
 is_screen_on() {
@@ -407,12 +442,11 @@ run_daemon() {
 
     echo "$$" > "$PID_FILE"
 
-    # Ensure notification privileges for shell subsystem (Android 13 - 17)
-    pm grant com.android.shell android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
-    cmd appops set com.android.shell POST_NOTIFICATION allow >/dev/null 2>&1 || true
-
     log_msg "Shutdown daemon active (PID: $$, version: $ASDS_VERSION). Timeout: ${INACTIVITY_TIMEOUT}s, Poll: ${CHECK_INTERVAL}s."
-    send_notif "Auto-Shutdown Active" "Timer started. Shuts down after $(( INACTIVITY_TIMEOUT / 60 ))m of inactivity."
+
+    NOTIF_STARTUP_DONE=0
+    NOTIF_STARTUP_RETRIES=0
+    LAST_SEEN_ACT=$(get_last_user_activity)
 
     while true; do
         WAKE_PENDING=0
@@ -451,7 +485,10 @@ run_daemon() {
             _rem=$(( DEADLINE - NOW ))
             _rem_mins=$(( (_rem + 59) / 60 ))
             log_msg "Manual snooze applied (+${SNOOZE_TIME}s). Remaining: ${_rem}s."
-            send_notif "Shutdown Snoozed" "Added $(( SNOOZE_TIME / 60 ))m. Next alert in approx ${_rem_mins}m."
+            if is_notif_ready; then
+                grant_notif_perms
+                send_notif "Shutdown Snoozed" "Added $(( SNOOZE_TIME / 60 ))m. Next alert in approx ${_rem_mins}m." && NOTIF_STARTUP_DONE=1
+            fi
             _sleep_for="$CHECK_INTERVAL"
             [ "$_rem" -lt "$_sleep_for" ] && _sleep_for="$_rem"
             sleep_interruptible "$_sleep_for"
@@ -459,6 +496,9 @@ run_daemon() {
         fi
 
         NOW=$(get_boottime_sec)
+        _state_title=""
+        _state_body=""
+        _sleep_for="$CHECK_INTERVAL"
 
         # 4. Charging bypass
         if [ "$SKIP_IF_CHARGING" -eq 1 ] && is_charging; then
@@ -466,128 +506,161 @@ run_daemon() {
             DEADLINE=$(( NOW + INACTIVITY_TIMEOUT ))
             write_atomic "$STATE_FILE" "$SCREEN_OFF_AT"
             write_atomic "$DEADLINE_FILE" "$DEADLINE"
-            if [ "$PROGRESS_NOTIFICATIONS" -eq 1 ]; then
-                send_notif "Auto-Shutdown Paused" "Device is charging. Timer suspended."
-            fi
-            sleep_interruptible "$CHECK_INTERVAL"
-            continue
-        fi
-
+            LAST_SEEN_ACT=$(get_last_user_activity)
+            _state_title="Auto-Shutdown Paused"
+            _state_body="Device is charging. Timer suspended."
         # 5. Screen awake check (resets timer while in use)
-        if is_screen_on; then
+        elif is_screen_on; then
             SCREEN_OFF_AT="$NOW"
             DEADLINE=$(( NOW + INACTIVITY_TIMEOUT ))
             write_atomic "$STATE_FILE" "$SCREEN_OFF_AT"
             write_atomic "$DEADLINE_FILE" "$DEADLINE"
-            if [ "$PROGRESS_NOTIFICATIONS" -eq 1 ]; then
-                send_notif "Auto-Shutdown Active" "Screen is ON. Timer resets until screen turns off."
-            fi
-            sleep_interruptible "$CHECK_INTERVAL"
-            continue
-        fi
-
-        # 6. Inactivity calculation while screen is OFF
-        REMAINING_SECS=$(( DEADLINE - NOW ))
-
-        if [ "$REMAINING_SECS" -gt 0 ]; then
-            REMAINING_MINS=$(( (REMAINING_SECS + 59) / 60 ))
-            if [ "$PROGRESS_NOTIFICATIONS" -eq 1 ]; then
-                send_notif "Auto-Shutdown Monitoring" "Device idle. Shutting down in approx ${REMAINING_MINS}m."
-            fi
-
-            if [ "$REMAINING_SECS" -lt "$CHECK_INTERVAL" ]; then
-                sleep_interruptible "$REMAINING_SECS"
-            else
-                sleep_interruptible "$CHECK_INTERVAL"
-            fi
+            LAST_SEEN_ACT=$(get_last_user_activity)
+            _state_title="Auto-Shutdown Active"
+            _state_body="Screen is ON. Timer resets until screen turns off."
         else
-            IDLE_DURATION=$(( NOW - SCREEN_OFF_AT ))
-            log_msg "Inactivity limit reached (${IDLE_DURATION}s). Starting ${WARN_TIME}s warning."
-
-            # Wake screen to display warning
-            input keyevent 224 >/dev/null 2>&1 || true
-
-            if [ -f "$RELOAD_FILE" ]; then
-                rm -f "$RELOAD_FILE"
-                load_config
+            # Check if user woke/interacted with device between polling intervals
+            _curr_act=$(get_last_user_activity)
+            if [ -n "$LAST_SEEN_ACT" ] && [ -n "$_curr_act" ] && uint_gt "$_curr_act" "$LAST_SEEN_ACT"; then
+                LAST_SEEN_ACT="$_curr_act"
+                SCREEN_OFF_AT="$NOW"
+                DEADLINE=$(( NOW + INACTIVITY_TIMEOUT ))
+                write_atomic "$STATE_FILE" "$SCREEN_OFF_AT"
+                write_atomic "$DEADLINE_FILE" "$DEADLINE"
+                log_msg "User activity detected between polls. Timer reset to ${INACTIVITY_TIMEOUT}s."
+            elif [ -z "$LAST_SEEN_ACT" ] && [ -n "$_curr_act" ]; then
+                LAST_SEEN_ACT="$_curr_act"
             fi
-            WAKE_PENDING=0
 
-            # Settle delay: allow wake transition to register before taking baseline
-            sleep_interruptible 2
+            # 6. Inactivity calculation while screen is OFF
+            REMAINING_SECS=$(( DEADLINE - NOW ))
 
-            [ -f "$STOP_FILE" ] && continue
-            [ -f "$SNOOZE_FILE" ] && continue
+            if [ "$REMAINING_SECS" -gt 0 ]; then
+                REMAINING_MINS=$(( (REMAINING_SECS + 59) / 60 ))
+                _state_title="Auto-Shutdown Monitoring"
+                _state_body="Device idle. Shutting down in approx ${REMAINING_MINS}m."
+                if [ "$REMAINING_SECS" -lt "$_sleep_for" ]; then
+                    _sleep_for="$REMAINING_SECS"
+                fi
+            else
+                IDLE_DURATION=$(( NOW - SCREEN_OFF_AT ))
+                log_msg "Inactivity limit reached (${IDLE_DURATION}s). Starting ${WARN_TIME}s warning."
 
-            BASE_USER_ACT=$(get_last_user_activity)
+                # Wake screen to display warning
+                input keyevent 224 >/dev/null 2>&1 || true
 
-            WARN_REMAINING="$WARN_TIME"
-            ABORT_SHUTDOWN=0
-            ABORT_REASON=""
-
-            while [ "$WARN_REMAINING" -gt 0 ]; do
                 if [ -f "$RELOAD_FILE" ]; then
                     rm -f "$RELOAD_FILE"
                     load_config
                 fi
                 WAKE_PENDING=0
 
-                write_atomic "$WARN_FILE" "$WARN_REMAINING"
-                send_notif "SHUTDOWN IMMINENT" "Shutting down in ${WARN_REMAINING}s! Touch screen or unlock to cancel."
+                # Settle delay: allow wake transition to register before taking baseline
+                sleep_interruptible 2
 
-                _step=5
-                [ "$WARN_REMAINING" -lt "$_step" ] && _step="$WARN_REMAINING"
-                sleep_interruptible "$_step"
-                WARN_REMAINING=$(( WARN_REMAINING - _step ))
+                [ -f "$STOP_FILE" ] && continue
+                [ -f "$SNOOZE_FILE" ] && continue
 
-                if [ -f "$STOP_FILE" ]; then
-                    log_msg "Stop file created during countdown. Aborting."
-                    send_notif "Auto-Shutdown Cancelled" "Timer cancelled."
-                    rm -f "$STOP_FILE"
+                BASE_USER_ACT=$(get_last_user_activity)
+
+                WARN_REMAINING="$WARN_TIME"
+                ABORT_SHUTDOWN=0
+                ABORT_REASON=""
+
+                while [ "$WARN_REMAINING" -gt 0 ]; do
+                    if [ -f "$RELOAD_FILE" ]; then
+                        rm -f "$RELOAD_FILE"
+                        load_config
+                    fi
+                    WAKE_PENDING=0
+
+                    write_atomic "$WARN_FILE" "$WARN_REMAINING"
+                    grant_notif_perms
+                    send_notif "SHUTDOWN IMMINENT" "Shutting down in ${WARN_REMAINING}s! Touch screen or unlock to cancel." || true
+
+                    _step=5
+                    [ "$WARN_REMAINING" -lt "$_step" ] && _step="$WARN_REMAINING"
+                    sleep_interruptible "$_step"
+                    WARN_REMAINING=$(( WARN_REMAINING - _step ))
+
+                    if [ -f "$STOP_FILE" ]; then
+                        log_msg "Stop file created during countdown. Aborting."
+                        send_notif "Auto-Shutdown Cancelled" "Timer cancelled." || true
+                        rm -f "$STOP_FILE"
+                        cleanup_daemon
+                        exit 0
+                    fi
+
+                    if [ -f "$SNOOZE_FILE" ]; then
+                        rm -f "$SNOOZE_FILE"
+                        ABORT_SHUTDOWN=1
+                        ABORT_REASON="Manual snooze during warning"
+                        break
+                    fi
+
+                    if [ "$SKIP_IF_CHARGING" -eq 1 ] && is_charging; then
+                        ABORT_SHUTDOWN=1
+                        ABORT_REASON="Charger connected during warning"
+                        break
+                    fi
+
+                    CURRENT_USER_ACT=$(get_last_user_activity)
+                    if [ -n "$BASE_USER_ACT" ] && [ -n "$CURRENT_USER_ACT" ]; then
+                        if uint_gt "$CURRENT_USER_ACT" "$BASE_USER_ACT"; then
+                            ABORT_SHUTDOWN=1
+                            ABORT_REASON="Physical touch detected during warning"
+                            break
+                        fi
+                    fi
+                done
+
+                rm -f "$WARN_FILE"
+
+                if [ "$ABORT_SHUTDOWN" -eq 1 ]; then
+                    NOW=$(get_boottime_sec)
+                    DEADLINE=$(( NOW + SNOOZE_TIME ))
+                    write_atomic "$DEADLINE_FILE" "$DEADLINE"
+                    LAST_SEEN_ACT=$(get_last_user_activity)
+                    log_msg "${ABORT_REASON}. Snoozing for ${SNOOZE_TIME}s."
+                    send_notif "Shutdown Snoozed" "Activity detected. Snoozing for $(( SNOOZE_TIME / 60 )) minutes." && NOTIF_STARTUP_DONE=1
+                    _sleep_for="$CHECK_INTERVAL"
+                    [ "$SNOOZE_TIME" -lt "$_sleep_for" ] && _sleep_for="$SNOOZE_TIME"
+                    sleep_interruptible "$_sleep_for"
+                    continue
+                else
+                    execute_shutdown
                     cleanup_daemon
                     exit 0
                 fi
-
-                if [ -f "$SNOOZE_FILE" ]; then
-                    rm -f "$SNOOZE_FILE"
-                    ABORT_SHUTDOWN=1
-                    ABORT_REASON="Manual snooze during warning"
-                    break
-                fi
-
-                if [ "$SKIP_IF_CHARGING" -eq 1 ] && is_charging; then
-                    ABORT_SHUTDOWN=1
-                    ABORT_REASON="Charger connected during warning"
-                    break
-                fi
-
-                CURRENT_USER_ACT=$(get_last_user_activity)
-                if [ -n "$BASE_USER_ACT" ] && [ -n "$CURRENT_USER_ACT" ]; then
-                    if uint_gt "$CURRENT_USER_ACT" "$BASE_USER_ACT"; then
-                        ABORT_SHUTDOWN=1
-                        ABORT_REASON="Physical touch detected during warning"
-                        break
-                    fi
-                fi
-            done
-
-            rm -f "$WARN_FILE"
-
-            if [ "$ABORT_SHUTDOWN" -eq 1 ]; then
-                NOW=$(get_boottime_sec)
-                DEADLINE=$(( NOW + SNOOZE_TIME ))
-                write_atomic "$DEADLINE_FILE" "$DEADLINE"
-                log_msg "${ABORT_REASON}. Snoozing for ${SNOOZE_TIME}s."
-                send_notif "Shutdown Snoozed" "Activity detected. Snoozing for $(( SNOOZE_TIME / 60 )) minutes."
-                _sleep_for="$CHECK_INTERVAL"
-                [ "$SNOOZE_TIME" -lt "$_sleep_for" ] && _sleep_for="$SNOOZE_TIME"
-                sleep_interruptible "$_sleep_for"
-            else
-                execute_shutdown
-                cleanup_daemon
-                exit 0
             fi
         fi
+
+        # Dispatch startup / progress notification cleanly once Android NotificationManager & CE storage are ready
+        if [ "$ENABLE_NOTIFICATIONS" -eq 1 ] && { [ "$NOTIF_STARTUP_DONE" -eq 0 ] || [ "$PROGRESS_NOTIFICATIONS" -eq 1 ]; }; then
+            if is_notif_ready; then
+                grant_notif_perms
+                if send_notif "$_state_title" "$_state_body"; then
+                    if [ "$NOTIF_STARTUP_DONE" -eq 0 ]; then
+                        NOTIF_STARTUP_DONE=1
+                        log_msg "Startup notification posted."
+                    fi
+                elif [ "$NOTIF_STARTUP_DONE" -eq 0 ] && [ "$NOTIF_STARTUP_RETRIES" -lt 6 ]; then
+                    NOTIF_STARTUP_RETRIES=$(( NOTIF_STARTUP_RETRIES + 1 ))
+                    [ "$_sleep_for" -gt 10 ] && _sleep_for=10
+                elif [ "$NOTIF_STARTUP_DONE" -eq 0 ] && [ "$NOTIF_STARTUP_RETRIES" -eq 6 ]; then
+                    NOTIF_STARTUP_RETRIES=7
+                    log_msg "Warning: startup notification failed after retries; will keep monitoring."
+                fi
+            elif [ "$NOTIF_STARTUP_DONE" -eq 0 ] && [ "$NOTIF_STARTUP_RETRIES" -lt 6 ]; then
+                NOTIF_STARTUP_RETRIES=$(( NOTIF_STARTUP_RETRIES + 1 ))
+                [ "$_sleep_for" -gt 10 ] && _sleep_for=10
+            elif [ "$NOTIF_STARTUP_DONE" -eq 0 ] && [ "$NOTIF_STARTUP_RETRIES" -eq 6 ]; then
+                NOTIF_STARTUP_RETRIES=7
+                log_msg "Notification service/CE storage still locked; continuing timer in background."
+            fi
+        fi
+
+        sleep_interruptible "$_sleep_for"
     done
 }
 

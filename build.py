@@ -17,7 +17,6 @@ MODULE_FILES: list[tuple[str, int]] = [
     ("action.sh", 0o755),
     ("uninstall.sh", 0o755),
     ("auto_shutdown.sh", 0o755),
-    ("system/bin/asds", 0o755),
 ]
 
 WEBROOT_DIR = "webroot"

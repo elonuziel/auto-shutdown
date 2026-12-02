@@ -31,7 +31,6 @@ zip -r -9 "$OUT" \
     action.sh \
     uninstall.sh \
     auto_shutdown.sh \
-    system \
     webroot
 
 echo "[+] Built $OUT"

@@ -8,7 +8,7 @@ Tested and validated on **Android 14 through Android 17 (LineageOS 24)**.
 
 ## Key Features
 
-* **Complete KernelSU Module Out of the Box:** Includes `module.prop`, `customize.sh`, `service.sh`, `action.sh`, `uninstall.sh`, `system/bin/asds`, and an offline **WebUI** (`webroot/`). Works in KernelSU even without a mounting metamodule by installing the `asds` CLI wrapper into `/data/adb/ksu/bin`.
+* **Complete KernelSU / BakaSU Module (No Metamodule Required):** Includes `module.prop`, `customize.sh`, `service.sh`, `action.sh`, `uninstall.sh`, and an offline **WebUI** (`webroot/`). Because `customize.sh` installs the `asds` CLI directly into `/data/adb/ksu/bin/asds` (or `/data/adb/ap/bin/asds` on APatch) without shipping a `system/` overlay directory, BakaSU and KernelSU will **not** prompt you to install a metamodule. (On Magisk, `customize.sh` generates `system/bin/asds` during install.)
 * **KernelSU WebUI & Action Toggle:**
   * Tap **Open / WebUI** in KernelSU Manager for live countdown status, one-tap Snooze, Start/Stop/Restart controls, persistent configuration editor, and live logs.
   * Tap **Action** in KernelSU Manager to quickly toggle the daemon on or off.
@@ -68,9 +68,6 @@ auto-shutdown/
 ├── action.sh            # Manager Action button hook (toggle daemon)
 ├── uninstall.sh         # Clean module removal hook
 ├── auto_shutdown.sh     # Core daemon engine, config manager, & CLI menu
-├── system/
-│   └── bin/
-│       └── asds         # Systemless CLI entrypoint
 ├── webroot/             # Offline KernelSU WebUI dashboard
 │   ├── index.html
 │   ├── style.css
@@ -119,17 +116,23 @@ Settings persist across module updates in `/data/adb/auto_shutdown/config.sh` an
 
 ---
 
-## How It Works
+## How It Works & When the Timer Starts
+
+1. **At Boot (`service.sh`):** Once Android finishes booting (`sys.boot_completed=1`), the daemon launches immediately and sets an initial deadline (`now + INACTIVITY_TIMEOUT`).
+2. **Notification Readiness:** On Android 13–17 with File-Based Encryption, `NotificationManagerService` and User 0 CE storage (`sys.user.0.ce_available`) may still be locked right after reboot. The timer runs immediately, while the daemon retries notification permissions and posts the startup notification as soon as Android unlocks/is ready (every 10s for up to 60s, then on regular polls).
+3. **While Screen Is ON (or Charging with `SKIP_IF_CHARGING=1`):** The timer stays **reset** (`0` inactive, full `2.5h` remaining).
+4. **When Screen Turns OFF:** The countdown actively ticks down across kernel deep sleep using `/proc/uptime`. If user activity occurs between two polling checks, the timer resets back to `2.5h`.
+5. **At Deadline (`2.5h` idle):** The daemon wakes the screen, waits 2 seconds, and runs a 60-second warning countdown. Any screen touch or button press snoozes for 20 minutes; zero interaction powers off the device cleanly.
 
 ```text
 [Boot Complete]
        │
        ▼
-[service.sh -> asds Daemon Starts] ──► Reads /proc/uptime & /data/adb/auto_shutdown/config.sh
+[service.sh -> asds Daemon Starts] ──► Timer initialized; retries startup notif until SystemUI/CE ready
        │
-       ├──► Screen ON (or Charging if SKIP_IF_CHARGING=1): Reset Deadline
+       ├──► Screen ON (or Charging if SKIP_IF_CHARGING=1): Reset Deadline (0m inactive)
        │
-       └──► Screen OFF: Wait until Deadline (wakes instantly on snooze/stop/reload)
+       └──► Screen OFF: Count down until Deadline (resets if user activity seen between polls)
                  │
                  ▼
        [Inactivity Limit Reached]

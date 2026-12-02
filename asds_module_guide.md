@@ -26,18 +26,15 @@ auto-shutdown/
 ├── action.sh            # Manager Action button (toggles daemon start/stop)
 ├── uninstall.sh         # Removal cleanup (stops daemon, removes runtime/config files)
 ├── auto_shutdown.sh     # Core daemon engine + config manager + CLI menu
-├── system/
-│   └── bin/
-│       └── asds         # Systemless CLI wrapper placed into /system/bin
 └── webroot/             # Offline KernelSU Manager WebUI
     ├── index.html
     ├── style.css
     └── app.js
 ```
 
-### Key KernelSU Compatibility Details
+### Key KernelSU / BakaSU Compatibility Details
 
-* **No Metamodule Required for CLI:** KernelSU v2+ uses metamodules (like `meta-overlayfs`) to mount `system/bin/asds`. To guarantee `asds` works even when no metamodule is installed, `customize.sh` also places a wrapper script at `/data/adb/ksu/bin/asds` (and `/data/adb/ap/bin/asds` on APatch).
+* **No Metamodule Required:** KernelSU/BakaSU prompts for a metamodule whenever a ZIP includes a `system/` folder. This module ships no `system/` overlay—`customize.sh` installs the `asds` CLI directly to `/data/adb/ksu/bin/asds` (or `/data/adb/ap/bin/asds` on APatch) and only generates `$MODPATH/system/bin/asds` on Magisk.
 * **WebUI Permissions:** `customize.sh` sets permissions only on the module scripts and `system/`, leaving `webroot/` untouched so KernelSU assigns the WebView SELinux labels cleanly.
 * **Upgrade-Safe Settings:** User configuration is stored at `/data/adb/auto_shutdown/config.sh` outside `/data/adb/modules/auto_shutdown`, so flashing updates preserves all timeouts and notification preferences.
 
@@ -81,7 +78,7 @@ cd /sdcard/Download/auto-shutdown
 sh installer.sh
 ```
 
-`installer.sh` copies all module files (including `webroot/`, `action.sh`, `uninstall.sh`, `service.sh`, and `system/bin/asds`), sets permissions, initializes `/data/adb/auto_shutdown/config.sh` if missing, cleans up any old `/data/adb/service.d/auto_shutdown.sh` copy, creates `/data/adb/ksu/bin/asds`, and restarts the daemon immediately.
+`installer.sh` copies all module files (including `webroot/`, `action.sh`, `uninstall.sh`, and `service.sh`), sets permissions, initializes `/data/adb/auto_shutdown/config.sh` if missing, cleans up any old `/data/adb/service.d/auto_shutdown.sh` copy, installs `/data/adb/ksu/bin/asds`, and restarts the daemon immediately.
 
 ---
 
