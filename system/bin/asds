@@ -1,0 +1,24 @@
+#!/system/bin/sh
+# =============================================================================
+# Global CLI wrapper for Auto-Shutdown Daemon (ASDS)
+# Mounted at /system/bin/asds via KernelSU metamodule / Magisk / APatch
+# =============================================================================
+
+unset ASH_STANDALONE
+export PATH="/system/bin:/system/xbin:/vendor/bin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
+
+if [ -f "/data/adb/modules/auto_shutdown/auto_shutdown.sh" ]; then
+    MODDIR="/data/adb/modules/auto_shutdown"
+elif [ -f "/data/adb/modules_update/auto_shutdown/auto_shutdown.sh" ]; then
+    MODDIR="/data/adb/modules_update/auto_shutdown"
+elif [ -f "/data/adb/service.d/auto_shutdown.sh" ]; then
+    MODDIR="/data/adb/service.d"
+else
+    echo "[!] Error: auto_shutdown.sh not found in module directory." >&2
+    exit 1
+fi
+
+SH_BIN="${ASDS_SH:-/system/bin/sh}"
+[ -x "$SH_BIN" ] || SH_BIN="$(command -v sh)"
+
+exec "$SH_BIN" "$MODDIR/auto_shutdown.sh" "$@"

@@ -1,40 +1,158 @@
 #!/system/bin/sh
-​=============================================================================
-​AUTO-SHUTDOWN SCRIPT (ASDS) - ONE-STEP INSTALLER
-​=============================================================================
-​if [ "$(id -u)" -ne 0 ]; then
-echo "[!] Error: Root privileges required. Run as 'su'."
-exit 1
+# =============================================================================
+# AUTO-SHUTDOWN DAEMON (ASDS) - DIRECT INSTALLER
+# Installs directly as a KernelSU / APatch / Magisk module when /data/adb/modules
+# exists, or falls back to /data/adb/service.d (--service-d).
+# =============================================================================
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "[!] Error: Root privileges required. Run as 'su'." >&2
+    exit 1
 fi
-​echo ""
-echo "    Installing Auto-Shutdown Daemon       "
+
+case "$0" in
+    */*) SRC_DIR="${0%/*}" ;;
+    *)   SRC_DIR="." ;;
+esac
+
+if [ ! -f "$SRC_DIR/auto_shutdown.sh" ]; then
+    echo "[!] Error: auto_shutdown.sh not found in $SRC_DIR" >&2
+    exit 1
+fi
+
+MODE="auto"
+case "$1" in
+    --module)    MODE="module" ;;
+    --service-d) MODE="service_d" ;;
+    "")          ;;
+    *)
+        echo "Usage: sh $0 [--module|--service-d]" >&2
+        exit 1
+        ;;
+esac
+
+if [ "$MODE" = "auto" ]; then
+    if [ -d "/data/adb/modules" ] && [ -f "$SRC_DIR/module.prop" ]; then
+        MODE="module"
+    else
+        MODE="service_d"
+    fi
+fi
+
+install_cli_wrapper() {
+    _bindir="$1"
+    _script="$2"
+    [ -d "$_bindir" ] || return 0
+    cat > "$_bindir/asds" << EOF
+#!/system/bin/sh
+unset ASH_STANDALONE
+exec /system/bin/sh "$_script" "\$@"
+EOF
+    chmod 755 "$_bindir/asds"
+    chown 0:0 "$_bindir/asds" 2>/dev/null || true
+    echo "[+] Installed 'asds' CLI command at $_bindir/asds"
+}
+
+init_persistent_config() {
+    _cfg_dir="/data/adb/auto_shutdown"
+    _cfg_file="$_cfg_dir/config.sh"
+    mkdir -p "$_cfg_dir"
+    if [ ! -f "$_cfg_file" ]; then
+        cat > "$_cfg_file" << 'EOF'
+# Auto-Shutdown Daemon (ASDS) Persistent Configuration
+INACTIVITY_TIMEOUT=9000
+WARN_TIME=60
+SNOOZE_TIME=1200
+CHECK_INTERVAL=900
+SKIP_IF_CHARGING=0
+ENABLE_NOTIFICATIONS=1
+PROGRESS_NOTIFICATIONS=1
+EOF
+        chmod 644 "$_cfg_file"
+        echo "[+] Created default config at $_cfg_file"
+    else
+        echo "[+] Preserved existing config at $_cfg_file"
+    fi
+}
+
+strip_cr() {
+    for _f in "$@"; do
+        [ -f "$_f" ] || continue
+        sed -i 's/\r$//' "$_f" 2>/dev/null || {
+            tr -d '\r' < "$_f" > "${_f}.tmp" && mv -f "${_f}.tmp" "$_f"
+        }
+    done
+}
+
 echo ""
-​TARGET_DIR="/data/adb/service.d"
-TARGET_SCRIPT="TARGET_DIR/auto_shutdown.sh"
-SCRIPT_SRC="(dirname "$0")/auto_shutdown.sh"
-​if [ ! -f "$SCRIPT_SRC" ]; then
-echo "[!] Source auto_shutdown.sh not found in current folder."
-exit 1
+echo "=========================================="
+echo "  Installing Auto-Shutdown Daemon (ASDS)  "
+echo "=========================================="
+
+init_persistent_config
+
+if [ "$MODE" = "module" ]; then
+    MOD_DIR="/data/adb/modules/auto_shutdown"
+    mkdir -p "$MOD_DIR/system/bin" "$MOD_DIR/webroot"
+
+    cp -f "$SRC_DIR/module.prop" "$MOD_DIR/module.prop"
+    cp -f "$SRC_DIR/customize.sh" "$MOD_DIR/customize.sh"
+    cp -f "$SRC_DIR/service.sh" "$MOD_DIR/service.sh"
+    cp -f "$SRC_DIR/action.sh" "$MOD_DIR/action.sh"
+    cp -f "$SRC_DIR/uninstall.sh" "$MOD_DIR/uninstall.sh"
+    cp -f "$SRC_DIR/auto_shutdown.sh" "$MOD_DIR/auto_shutdown.sh"
+    cp -f "$SRC_DIR/system/bin/asds" "$MOD_DIR/system/bin/asds"
+
+    if [ -d "$SRC_DIR/webroot" ]; then
+        cp -rf "$SRC_DIR/webroot/." "$MOD_DIR/webroot/"
+    fi
+
+    strip_cr \
+        "$MOD_DIR/module.prop" \
+        "$MOD_DIR/customize.sh" \
+        "$MOD_DIR/service.sh" \
+        "$MOD_DIR/action.sh" \
+        "$MOD_DIR/uninstall.sh" \
+        "$MOD_DIR/auto_shutdown.sh" \
+        "$MOD_DIR/system/bin/asds"
+
+    chmod 755 "$MOD_DIR" "$MOD_DIR/system" "$MOD_DIR/system/bin" "$MOD_DIR/webroot"
+    chmod 644 "$MOD_DIR/module.prop"
+    chmod 755 "$MOD_DIR/customize.sh" "$MOD_DIR/service.sh" "$MOD_DIR/action.sh" \
+              "$MOD_DIR/uninstall.sh" "$MOD_DIR/auto_shutdown.sh" "$MOD_DIR/system/bin/asds"
+    [ -d "$MOD_DIR/webroot" ] && chmod 644 "$MOD_DIR/webroot"/* 2>/dev/null || true
+    chown -R 0:0 "$MOD_DIR" 2>/dev/null || true
+
+    # Remove legacy service.d script to prevent double daemons
+    if [ -f "/data/adb/service.d/auto_shutdown.sh" ]; then
+        /system/bin/sh "/data/adb/service.d/auto_shutdown.sh" stop >/dev/null 2>&1 || true
+        rm -f "/data/adb/service.d/auto_shutdown.sh"
+        echo "[+] Removed legacy /data/adb/service.d/auto_shutdown.sh"
+    fi
+
+    install_cli_wrapper "/data/adb/ksu/bin" "$MOD_DIR/auto_shutdown.sh"
+    install_cli_wrapper "/data/adb/ap/bin" "$MOD_DIR/auto_shutdown.sh"
+
+    echo "[+] Installed KernelSU module to $MOD_DIR"
+    /system/bin/sh "$MOD_DIR/auto_shutdown.sh" restart
+else
+    TARGET_DIR="/data/adb/service.d"
+    TARGET_SCRIPT="$TARGET_DIR/auto_shutdown.sh"
+    mkdir -p "$TARGET_DIR"
+    cp -f "$SRC_DIR/auto_shutdown.sh" "$TARGET_SCRIPT"
+    strip_cr "$TARGET_SCRIPT"
+    chmod 755 "$TARGET_SCRIPT"
+    chown 0:0 "$TARGET_SCRIPT" 2>/dev/null || true
+    echo "[+] Installed service script to $TARGET_SCRIPT"
+
+    mkdir -p "/data/adb/ksu/bin" 2>/dev/null || true
+    install_cli_wrapper "/data/adb/ksu/bin" "$TARGET_SCRIPT"
+    ln -sf "$TARGET_SCRIPT" /data/local/tmp/asds 2>/dev/null || true
+
+    /system/bin/sh "$TARGET_SCRIPT" restart
 fi
-​Ensure service.d directory exists
-​mkdir -p "$TARGET_DIR"
-​Copy and set execution permissions
-​cp -f "$SCRIPT_SRC" "$TARGET_SCRIPT"
-chmod 755 "$TARGET_SCRIPT"
-chown root:root "TARGET_SCRIPT"
-sed -i 's/\r//' "$TARGET_SCRIPT"
-echo "[+] Copied daemon to $TARGET_SCRIPT"
-​Setup 'asds' symlink in root binary path
-​BIN_DIR="/data/adb/ksu/bin"
-mkdir -p "$BIN_DIR"
-ln -sf "$TARGET_SCRIPT" "$BIN_DIR/asds"
-chmod 755 "$BIN_DIR/asds" 2>/dev/null
-echo "[+] Created 'asds' command shortcut in $BIN_DIR/asds"
-​Optional fallback link in /data/local/tmp
-​ln -sf "$TARGET_SCRIPT" /data/local/tmp/asds 2>/dev/null
-​Start daemon
-​"$TARGET_SCRIPT" restart
-​echo ""
-echo " Installation Complete!"
-echo " Type 'asds' in any root terminal to control."
+
+echo ""
+echo "Installation Complete!"
+echo "Type 'asds' in any root terminal to open the controller menu."
 echo ""

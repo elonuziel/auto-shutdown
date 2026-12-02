@@ -1,6 +1,6 @@
-# Auto-Shutdown Daemon & Controller for Rooted Android (`asds`)
+# Auto-Shutdown Daemon & KernelSU Module (`asds`)
 
-A lightweight, battery-saving daemon for rooted Android devices (Magisk, KernelSU, BakaSU, and APatch) that automatically powers off the device after prolonged inactivity, with deep sleep awareness, dynamic status-bar notifications, interactive touch snoozing, and an interactive CLI controller.
+A lightweight, battery-saving **KernelSU / APatch / Magisk module** and CLI controller for rooted Android devices that automatically powers off the device after prolonged inactivity, featuring deep-sleep awareness, dynamic status-bar notifications, touch-to-snooze warnings, a KernelSU WebUI dashboard, and an Action-button toggle.
 
 Tested and validated on **Android 14 through Android 17 (LineageOS 24)**.
 
@@ -8,141 +8,149 @@ Tested and validated on **Android 14 through Android 17 (LineageOS 24)**.
 
 ## Key Features
 
-* **Deep Sleep Resilience:** Uses monotonic hardware uptime from `/proc/uptime` instead of fragile POSIX `sleep` loops, ensuring timers stay accurate without battery-draining CPU wakelocks.
-* **Smart Touch Discrimination:** Monitors `mLastUserActivityTime` to distinguish programmatic screen wakeups from physical human contact. Wakes the screen to display a warning without falsely resetting the countdown.
-* **Interactive Snooze & Cancel:** 
-  * Tap the screen or press a physical button during the 60-second warning countdown to snooze for 20 minutes.
-  * Snooze, stop, or query remaining time anytime via the `asds` CLI tool.
-* **Reliable Notifications:** Dispatched through UID 2000 (`com.android.shell`) with public system drawables, ensuring notifications display on modern Android (13+) without permission issues.
-* **Tiered Safe Shutdown:** Sequentially requests `svc power shutdown` (clean framework shutdown with animations), `setprop sys.powerctl shutdown` (disk sync and unmount), and `/system/bin/reboot -p` as fallback.
-* **Built-in Interactive CLI Menu:** Full terminal control interface with live logs, real-time status monitoring, and immediate shutdown controls.
+* **Complete KernelSU Module Out of the Box:** Includes `module.prop`, `customize.sh`, `service.sh`, `action.sh`, `uninstall.sh`, `system/bin/asds`, and an offline **WebUI** (`webroot/`). Works in KernelSU even without a mounting metamodule by installing the `asds` CLI wrapper into `/data/adb/ksu/bin`.
+* **KernelSU WebUI & Action Toggle:**
+  * Tap **Open / WebUI** in KernelSU Manager for live countdown status, one-tap Snooze, Start/Stop/Restart controls, persistent configuration editor, and live logs.
+  * Tap **Action** in KernelSU Manager to quickly toggle the daemon on or off.
+* **Deep Sleep Resilience:** Uses monotonic hardware uptime from `/proc/uptime` instead of battery-draining wakelocks, ensuring accurate timers across device suspend.
+* **Smart Touch Discrimination:** Monitors both `mLastUserActivityTime` and Android 14+ `PowerGroup` `lastUserActivityTime` to distinguish programmatic screen wakeups from real human touches or hardware button presses.
+* **Persistent Upgrade-Safe Config:** Settings live in `/data/adb/auto_shutdown/config.sh`, surviving module updates cleanly.
+* **Interactive Snooze & Instant Signal Wakeup:**
+  * Touch the screen or press a physical button during the 60-second warning countdown to snooze for 20 minutes.
+  * `asds snooze` and `asds stop` wake the background sleep immediately via `SIGUSR1`/`SIGTERM` without waiting for the next polling interval.
+* **Tiered Safe Shutdown:** Sequentially invokes `svc power shutdown`, `setprop sys.powerctl shutdown`, and `/system/bin/reboot -p` as fallback.
 
 ---
 
 ## System Requirements
 
-* Android 10 - 17 (AOSP, LineageOS, PixelOS, or stock OEM ROMs)
-* Root access via **KernelSU**, **BakaSU**, **Magisk**, or **APatch**
-* Terminal emulator (Termux, TermOnePlus, or ADB Shell)
+* Android 10 – 17 (AOSP, LineageOS, PixelOS, or stock OEM ROMs)
+* Root access via **KernelSU**, **KernelSU-Next**, **BakaSU**, **APatch**, or **Magisk**
+* Terminal emulator (Termux, TermOnePlus, or ADB Shell) for CLI usage
 
 ---
 
-## Quick Installation
+## Installation
 
-Run these commands in your root terminal (`su`):
+### Option 1: Flashable Module ZIP (Recommended for KernelSU)
+
+1. Build `asds-module.zip` (or use the generated `asds-module.zip`):
+   ```sh
+   python build.py
+   # or on Linux / macOS / Termux:
+   sh build.sh
+   ```
+2. Transfer `asds-module.zip` to your device (e.g. `adb push asds-module.zip /sdcard/Download/`).
+3. Open **KernelSU Manager** (or BakaSU / APatch / Magisk) -> **Modules** -> **Install from storage** -> select `asds-module.zip`.
+4. Reboot your device.
+
+### Option 2: Direct On-Device Install (No ZIP Required)
+
+Push or clone this repository to your device and run `installer.sh` as root:
 
 ```sh
 su
-cd /sdcard/Download # or the path where you cloned this repo
-sh install.sh
+cd /sdcard/Download/auto-shutdown
+sh installer.sh
 ```
 
-### Manual Installation
+By default, `installer.sh` installs the full module directly into `/data/adb/modules/auto_shutdown` (including WebUI, `service.sh`, `action.sh`, `uninstall.sh`, and `/data/adb/ksu/bin/asds`) and starts the daemon immediately. Pass `--service-d` to install only into `/data/adb/service.d` instead.
 
-1. Copy `auto_shutdown.sh` to `/data/adb/service.d/auto_shutdown.sh`.
-2. Set file permissions:
-   ```sh
-   chmod 755 /data/adb/service.d/auto_shutdown.sh
-   chown root:root /data/adb/service.d/auto_shutdown.sh
-   sed -i 's/\r$//' /data/adb/service.d/auto_shutdown.sh
-   ```
-3. Create the `asds` symlink for global access:
-   ```sh
-   mkdir -p /data/adb/ksu/bin
-   ln -sf /data/adb/service.d/auto_shutdown.sh /data/adb/ksu/bin/asds
-   chmod 755 /data/adb/ksu/bin/asds
-   ```
-4. Start the service:
-   ```sh
-   asds restart
-   ```
+---
+
+## Module Layout
+
+```text
+auto-shutdown/
+├── module.prop          # Module metadata for KernelSU / APatch / Magisk
+├── customize.sh         # Installer hook (permissions, persistent config, CLI fallback)
+├── service.sh           # Late-start boot service
+├── action.sh            # Manager Action button hook (toggle daemon)
+├── uninstall.sh         # Clean module removal hook
+├── auto_shutdown.sh     # Core daemon engine, config manager, & CLI menu
+├── system/
+│   └── bin/
+│       └── asds         # Systemless CLI entrypoint
+├── webroot/             # Offline KernelSU WebUI dashboard
+│   ├── index.html
+│   ├── style.css
+│   └── app.js
+├── installer.sh         # Direct on-device module installer
+├── build.py             # Cross-platform flashable ZIP builder (Python 3)
+└── build.sh             # Shell ZIP builder
+```
 
 ---
 
 ## CLI Usage (`asds`)
 
-Typing `asds` without arguments opens the interactive menu:
-
-```text
-==========================================
-       AUTO-SHUTDOWN CONTROL MENU (ASDS)  
-==========================================
- Daemon Status: RUNNING (PID: 4824)
- Inactive Time: 45 min(s)
- Time to Alert: 105 min(s) (6300 seconds)
- Screen State : ASLEEP (Timer actively ticking)
-==========================================
- 1) Check Status & Remaining Time
- 2) Snooze Shutdown (20 mins)
- 3) Stop / Cancel Daemon
- 4) Start / Restart Daemon
- 5) View Live Log (Last 15 lines)
- 6) SHUTDOWN NOW (Immediate Power Off)
- 0) Exit Menu
-==========================================
-Select an option [0-6]: 
-```
-
-### Direct Commands
-
-You can run individual tasks without entering the menu:
+Run `su` followed by `asds` in any terminal to launch the interactive menu, or run subcommands directly:
 
 | Command | Action |
 | :--- | :--- |
-| `asds status` | Displays daemon status, current screen state, and countdown. |
-| `asds snooze` | Immediately adds 20 minutes to the timer. |
-| `asds stop` | Stops the running daemon and clears notifications. |
-| `asds start` | Starts the daemon worker if not already running. |
-| `asds restart` | Kills the existing worker and launches a fresh instance. |
+| `asds` / `asds menu` | Open the interactive control menu. |
+| `asds status [--json]` | Show daemon status, screen/charging state, and remaining countdown. |
+| `asds snooze` | Immediately extend the countdown by `SNOOZE_TIME` (default 20m). |
+| `asds start` | Start the background daemon if not running. |
+| `asds stop` | Stop the daemon cleanly. |
+| `asds restart` | Restart the daemon worker. |
+| `asds toggle` | Toggle the daemon between running and stopped. |
+| `asds reload` | Signal the running daemon to reload configuration immediately. |
+| `asds config` | Display active configuration values. |
+| `asds set <KEY> <VALUE>` | Update persistent config in `/data/adb/auto_shutdown/config.sh` and reload. |
+| `asds log [lines]` | View recent daemon logs (default: 20 lines). |
+| `asds clear-log` | Truncate `/data/local/tmp/shutdown_log.txt`. |
 
 ---
 
 ## Configuration
 
-Edit `/data/adb/service.d/auto_shutdown.sh` to customize behavior:
+Settings persist across module updates in `/data/adb/auto_shutdown/config.sh` and can also be edited via the **KernelSU WebUI**, `asds` menu option `7`, or `asds set <KEY> <VALUE>`:
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `INACTIVITY_TIMEOUT` | `$(( 150 * 60 ))` | Time in seconds before triggering warning (2.5 hours). |
-| `WARN_TIME` | `60` | Duration in seconds of the active screen warning before shutdown. |
-| `SNOOZE_TIME` | `$(( 20 * 60 ))` | Snooze duration in seconds (20 minutes). |
-| `CHECK_INTERVAL` | `$(( 15 * 60 ))` | How often the daemon polls state while asleep (15 minutes). |
-| `SKIP_IF_CHARGING` | `0` | Set to `1` to prevent auto-shutdown while plugged into a charger. |
+| `INACTIVITY_TIMEOUT` | `9000` | Seconds with screen off before triggering warning (2.5 hours). |
+| `WARN_TIME` | `60` | Warning countdown duration in seconds before shutdown. |
+| `SNOOZE_TIME` | `1200` | Snooze duration in seconds (20 minutes). |
+| `CHECK_INTERVAL` | `900` | Polling interval in seconds while idle (15 minutes). |
+| `SKIP_IF_CHARGING` | `0` | `1` pauses the inactivity timer while charging. |
+| `ENABLE_NOTIFICATIONS` | `1` | `1` enables Android status-bar notifications via UID 2000. |
+| `PROGRESS_NOTIFICATIONS` | `1` | `1` posts periodic countdown updates on each poll tick. |
 
 ---
 
 ## How It Works
 
-```
-[Boot Complete] 
+```text
+[Boot Complete]
        │
        ▼
-[asds Daemon Starts] ──► Reads /proc/uptime & Screen State
+[service.sh -> asds Daemon Starts] ──► Reads /proc/uptime & /data/adb/auto_shutdown/config.sh
        │
-       ├──► Screen ON: Reset Inactivity Timer
+       ├──► Screen ON (or Charging if SKIP_IF_CHARGING=1): Reset Deadline
        │
-       └──► Screen OFF: Count Idle Duration
+       └──► Screen OFF: Wait until Deadline (wakes instantly on snooze/stop/reload)
                  │
                  ▼
-       [2.5 Hours Reached]
+       [Inactivity Limit Reached]
                  │
                  ▼
-       [Turn Screen ON (`input keyevent 224`)]
+       [Wake Screen (KEYCODE_WAKEUP 224)]
                  │
-                 ├──► Wait 2s for wake-up event to settle
-                 ├──► Capture baseline `mLastUserActivityTime`
-                 └──► Start 60-second warning countdown
+                 ├──► Wait 2s for wake transition to settle
+                 ├──► Capture baseline user activity timestamp
+                 └──► Start WARN_TIME countdown (60s)
                            │
        ┌───────────────────┴───────────────────┐
        ▼                                       ▼
-[Touch / Button Detected]               [Zero Interaction]
+[Touch / Button / Snooze]               [Zero Interaction]
        │                                       │
        ▼                                       ▼
-Snooze 20 Minutes & Reset              Execute `svc power shutdown`
+Snooze 20 Minutes & Reset              Tiered Shutdown (`svc power shutdown`)
 ```
 
 ---
 
 ## License
 
-MIT License. Feel free to modify and adapt for your ROM or custom kernel setup.
+MIT License. See [LICENSE](LICENSE).

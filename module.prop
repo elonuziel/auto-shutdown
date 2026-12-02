@@ -1,0 +1,6 @@
+id=auto_shutdown
+name=Auto-Shutdown Daemon (ASDS)
+version=v2.2.0
+versionCode=220
+author=elonuziel
+description=Powers off device after prolonged inactivity with deep-sleep awareness, touch-to-snooze warning, KernelSU Action & WebUI, and 'asds' CLI controller.

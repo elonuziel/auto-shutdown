@@ -1,4 +1,10 @@
-# Force LF line endings for shell scripts and documentation
+# Force LF line endings for shell scripts, module assets, and documentation
 * text=auto
 *.sh text eol=lf
 *.md text eol=lf
+*.prop text eol=lf
+*.py text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+system/bin/asds text eol=lf

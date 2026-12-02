@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Auto-Shutdown Daemon (ASDS)</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">⏱</div>
+        <div>
+          <h1>Auto-Shutdown</h1>
+          <p class="subtitle">ASDS KernelSU Controller <span id="versionBadge">v2.2.0</span></p>
+        </div>
+      </div>
+      <span id="statusPill" class="pill pill-muted">Checking…</span>
+    </header>
+
+    <div id="demoBanner" class="banner banner-info hidden">
+      Preview Mode — <code>window.ksu</code> bridge not detected. Controls simulate daemon behavior.
+    </div>
+
+    <div id="warningBanner" class="banner banner-danger hidden">
+      <strong>SHUTDOWN IMMINENT:</strong> Device powering off in <span id="warnCountdown">60</span>s. Tap Snooze or Stop immediately!
+    </div>
+
+    <section class="card status-card">
+      <div class="countdown-row">
+        <div>
+          <span class="label">Time Until Shutdown Alert</span>
+          <div id="remainingDisplay" class="countdown">--:--</div>
+          <div id="stateDetail" class="detail-text">Reading daemon state…</div>
+        </div>
+        <div class="meta-grid">
+          <div class="meta-item">
+            <span class="meta-label">Screen</span>
+            <span id="screenState" class="meta-value">--</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Power</span>
+            <span id="powerState" class="meta-value">--</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Inactive</span>
+            <span id="inactiveDisplay" class="meta-value">--</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">PID</span>
+            <span id="pidDisplay" class="meta-value">--</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="actions-grid">
+        <button id="btnSnooze" class="btn btn-primary">Snooze (+<span id="snoozeBtnMins">20</span>m)</button>
+        <button id="btnToggle" class="btn btn-secondary">Start / Stop</button>
+        <button id="btnRestart" class="btn btn-outline">Restart</button>
+        <button id="btnRefresh" class="btn btn-outline">Refresh</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>Configuration</h2>
+        <span class="badge">Persistent across upgrades</span>
+      </div>
+
+      <form id="configForm" class="form-grid">
+        <label class="field">
+          <span>Inactivity Timeout (minutes)</span>
+          <input id="cfgTimeoutMins" type="number" min="1" max="1440" required />
+          <div class="presets">
+            <button type="button" class="chip" data-timeout="30">30m</button>
+            <button type="button" class="chip" data-timeout="60">1h</button>
+            <button type="button" class="chip" data-timeout="150">2.5h</button>
+            <button type="button" class="chip" data-timeout="240">4h</button>
+          </div>
+        </label>
+
+        <label class="field">
+          <span>Warning Countdown (seconds)</span>
+          <input id="cfgWarnSecs" type="number" min="10" max="600" required />
+        </label>
+
+        <label class="field">
+          <span>Snooze Duration (minutes)</span>
+          <input id="cfgSnoozeMins" type="number" min="1" max="720" required />
+        </label>
+
+        <label class="field">
+          <span>Polling Interval (minutes)</span>
+          <input id="cfgCheckMins" type="number" min="1" max="240" required />
+        </label>
+
+        <label class="toggle-row">
+          <div>
+            <strong>Skip While Charging</strong>
+            <small>Pause inactivity countdown when plugged into AC/USB/Wireless</small>
+          </div>
+          <input id="cfgSkipCharging" type="checkbox" />
+        </label>
+
+        <label class="toggle-row">
+          <div>
+            <strong>Status Notifications</strong>
+            <small>Post notifications via shell UID 2000</small>
+          </div>
+          <input id="cfgEnableNotifs" type="checkbox" />
+        </label>
+
+        <label class="toggle-row">
+          <div>
+            <strong>Periodic Poll Updates</strong>
+            <small>Update ongoing notification every check interval</small>
+          </div>
+          <input id="cfgProgressNotifs" type="checkbox" />
+        </label>
+
+        <div class="form-actions">
+          <button type="submit" id="btnSaveConfig" class="btn btn-primary full-width">Save &amp; Apply Settings</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>Activity Log</h2>
+        <div class="header-actions">
+          <button id="btnRefreshLogs" class="btn btn-sm btn-outline">Reload</button>
+          <button id="btnClearLogs" class="btn btn-sm btn-danger-outline">Clear</button>
+        </div>
+      </div>
+      <pre id="logOutput" class="log-box">Loading logs…</pre>
+    </section>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="app.js"></script>
+</body>
+</html>

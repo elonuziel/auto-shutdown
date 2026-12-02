@@ -1,0 +1,115 @@
+#!/system/bin/sh
+# =============================================================================
+# KernelSU / APatch / Magisk Installer Hook (customize.sh)
+# Sourced by the module installer inside $MODPATH.
+# =============================================================================
+
+SKIPUNZIP=0
+
+ui_print "************************************************"
+ui_print "   Auto-Shutdown Daemon (ASDS) v2.2.0           "
+if [ "$KSU" = "true" ]; then
+    ui_print "   Environment: KernelSU (${KSU_VER:-unknown})  "
+elif [ "$APATCH" = "true" ]; then
+    ui_print "   Environment: APatch (${APATCH_VER:-unknown}) "
+elif [ -n "$MAGISK_VER" ]; then
+    ui_print "   Environment: Magisk ($MAGISK_VER)            "
+else
+    ui_print "   Environment: Generic Root Module             "
+fi
+ui_print "************************************************"
+
+# 1. Initialize persistent config outside $MODPATH so upgrades keep user settings
+CONFIG_DIR="/data/adb/auto_shutdown"
+CONFIG_FILE="$CONFIG_DIR/config.sh"
+mkdir -p "$CONFIG_DIR"
+
+if [ ! -f "$CONFIG_FILE" ]; then
+    ui_print "- Creating default configuration at $CONFIG_FILE"
+    cat > "$CONFIG_FILE" << 'EOF'
+# Auto-Shutdown Daemon (ASDS) Persistent Configuration
+# Stored outside the module directory so upgrades preserve your settings.
+
+# Inactivity seconds with screen off before warning (min: 60, default: 9000 = 2.5h)
+INACTIVITY_TIMEOUT=9000
+
+# Warning countdown seconds on wake before shutdown (min: 10, default: 60)
+WARN_TIME=60
+
+# Snooze duration in seconds (min: 60, default: 1200 = 20m)
+SNOOZE_TIME=1200
+
+# Polling interval in seconds while monitoring (min: 10, default: 900 = 15m)
+CHECK_INTERVAL=900
+
+# Pause timer while device is charging (0 = off, 1 = on)
+SKIP_IF_CHARGING=0
+
+# Enable Android status-bar notifications via shell UID 2000 (1 = on, 0 = off)
+ENABLE_NOTIFICATIONS=1
+
+# Post periodic remaining-time updates on poll ticks (1 = on, 0 = quiet)
+PROGRESS_NOTIFICATIONS=1
+EOF
+    chmod 644 "$CONFIG_FILE"
+else
+    ui_print "- Preserving existing configuration at $CONFIG_FILE"
+fi
+
+# 2. Clean up legacy service.d / manual installation to prevent duplicate daemons
+if [ -f "/data/adb/service.d/auto_shutdown.sh" ]; then
+    ui_print "- Removing legacy /data/adb/service.d/auto_shutdown.sh"
+    /system/bin/sh /data/adb/service.d/auto_shutdown.sh stop >/dev/null 2>&1 || true
+    rm -f /data/adb/service.d/auto_shutdown.sh
+fi
+
+if [ -L "/data/local/tmp/asds" ]; then
+    rm -f /data/local/tmp/asds
+fi
+
+# 3. Set explicit permissions (NOTE: never modify $MODPATH/webroot permissions!)
+ui_print "- Setting module script and binary permissions"
+set_perm "$MODPATH/service.sh" 0 0 0755
+set_perm "$MODPATH/uninstall.sh" 0 0 0755
+set_perm "$MODPATH/action.sh" 0 0 0755
+set_perm "$MODPATH/auto_shutdown.sh" 0 0 0755
+set_perm_recursive "$MODPATH/system" 0 2000 0755 0755
+
+# 4. Install wrapper in KernelSU / APatch bin dir so 'asds' works without metamodule overlayfs
+install_bin_wrapper() {
+    _bindir="$1"
+    [ -d "$_bindir" ] || return 0
+    _target="$_bindir/asds"
+    rm -f "$_target"
+    cat > "$_target" << 'EOF'
+#!/system/bin/sh
+unset ASH_STANDALONE
+if [ -f "/data/adb/modules/auto_shutdown/auto_shutdown.sh" ]; then
+    SCRIPT="/data/adb/modules/auto_shutdown/auto_shutdown.sh"
+elif [ -f "/data/adb/modules_update/auto_shutdown/auto_shutdown.sh" ]; then
+    SCRIPT="/data/adb/modules_update/auto_shutdown/auto_shutdown.sh"
+else
+    echo "[!] Error: auto_shutdown.sh not found." >&2
+    exit 1
+fi
+exec /system/bin/sh "$SCRIPT" "$@"
+EOF
+    chmod 755 "$_target"
+    chown 0:0 "$_target" 2>/dev/null || true
+    ui_print "- Installed CLI wrapper at $_target"
+}
+
+if [ "$KSU" = "true" ] || [ -d "/data/adb/ksu/bin" ]; then
+    install_bin_wrapper "/data/adb/ksu/bin"
+fi
+
+if [ "$APATCH" = "true" ] || [ -d "/data/adb/ap/bin" ]; then
+    install_bin_wrapper "/data/adb/ap/bin"
+fi
+
+ui_print "************************************************"
+ui_print "  Installation complete!                        "
+ui_print "  - Reboot to auto-start daemon at boot.        "
+ui_print "  - Or tap WebUI / Action in Manager, or run    "
+ui_print "    'asds' in a root shell.                     "
+ui_print "************************************************"

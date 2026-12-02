@@ -1,0 +1,40 @@
+#!/system/bin/sh
+# =============================================================================
+# KernelSU / APatch / Magisk Uninstall Hook (uninstall.sh)
+# Stops running daemon and cleans up runtime & configuration files.
+# =============================================================================
+
+unset ASH_STANDALONE
+export PATH="/system/bin:/system/xbin:/vendor/bin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
+
+PID_FILE="/data/local/tmp/shutdown_timer.pid"
+
+if [ -f "$PID_FILE" ]; then
+    PID=$(cat "$PID_FILE" 2>/dev/null)
+    if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+        touch /data/local/tmp/stop_shutdown_timer
+        kill -TERM "$PID" 2>/dev/null || kill "$PID" 2>/dev/null
+        sleep 1
+        kill -0 "$PID" 2>/dev/null && kill -KILL "$PID" 2>/dev/null || true
+    fi
+fi
+
+# Clean up KernelSU / APatch wrappers if they belong to this module
+for _bin in /data/adb/ksu/bin/asds /data/adb/ap/bin/asds /data/local/tmp/asds; do
+    if [ -L "$_bin" ] || grep -q "auto_shutdown" "$_bin" 2>/dev/null; then
+        rm -f "$_bin"
+    fi
+done
+
+# Clean up runtime state and persistent config
+rm -f /data/local/tmp/shutdown_timer.pid \
+      /data/local/tmp/stop_shutdown_timer \
+      /data/local/tmp/snooze_shutdown_timer \
+      /data/local/tmp/reload_shutdown_timer \
+      /data/local/tmp/shutdown_last_active \
+      /data/local/tmp/shutdown_deadline \
+      /data/local/tmp/shutdown_warning \
+      /data/local/tmp/shutdown_log.txt \
+      /data/local/tmp/*.tmp.*
+
+rm -rf /data/adb/auto_shutdown
