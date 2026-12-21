@@ -19,6 +19,12 @@ if [ -f "$PID_FILE" ]; then
     fi
 fi
 
+# Release any wakelocks held by the daemon
+if [ -w /sys/power/wake_unlock ]; then
+    printf '%s\n' "asds_timer" > /sys/power/wake_unlock 2>/dev/null || true
+    printf '%s\n' "asds_warning" > /sys/power/wake_unlock 2>/dev/null || true
+fi
+
 # Clean up KernelSU / APatch wrappers if they belong to this module
 for _bin in /data/adb/ksu/bin/asds /data/adb/ap/bin/asds /data/local/tmp/asds; do
     if [ -L "$_bin" ] || grep -q "auto_shutdown" "$_bin" 2>/dev/null; then

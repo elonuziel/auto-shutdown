@@ -10,7 +10,7 @@ export PATH="/system/bin:/system/xbin:/vendor/bin:/data/adb/ksu/bin:/data/adb/ap
 SH_BIN="${ASDS_SH:-/system/bin/sh}"
 [ -x "$SH_BIN" ] || SH_BIN="$(command -v sh)"
 
-ASDS_VERSION="v2.2.0"
+ASDS_VERSION="v2.3.0"
 
 case "$0" in
     */*) MODDIR="${0%/*}" ;;
@@ -25,6 +25,7 @@ DEFAULT_CHECK_INTERVAL=900            # Polling interval: 15 minutes (900 second
 DEFAULT_SKIP_IF_CHARGING=0            # 1 = Do not shutdown while charging
 DEFAULT_ENABLE_NOTIFICATIONS=1        # 1 = Show status-bar notifications via UID 2000
 DEFAULT_PROGRESS_NOTIFICATIONS=1      # 1 = Update notification on idle poll ticks
+DEFAULT_KEEP_AWAKE=1                  # 1 = Hold partial wakelock while idle so timer fires on time
 
 INACTIVITY_TIMEOUT="$DEFAULT_INACTIVITY_TIMEOUT"
 WARN_TIME="$DEFAULT_WARN_TIME"
@@ -33,12 +34,17 @@ CHECK_INTERVAL="$DEFAULT_CHECK_INTERVAL"
 SKIP_IF_CHARGING="$DEFAULT_SKIP_IF_CHARGING"
 ENABLE_NOTIFICATIONS="$DEFAULT_ENABLE_NOTIFICATIONS"
 PROGRESS_NOTIFICATIONS="$DEFAULT_PROGRESS_NOTIFICATIONS"
+KEEP_AWAKE="$DEFAULT_KEEP_AWAKE"
 
 # Persistent config & runtime state paths (overridable for testing)
 CONFIG_DIR="${ASDS_CONFIG_DIR:-/data/adb/auto_shutdown}"
 CONFIG_FILE="${ASDS_CONFIG_FILE:-$CONFIG_DIR/config.sh}"
 RUN_DIR="${ASDS_RUN_DIR:-/data/local/tmp}"
 PROC_UPTIME_FILE="${ASDS_PROC_UPTIME:-/proc/uptime}"
+WAKELOCK_FILE="${ASDS_WAKELOCK_FILE:-/sys/power/wake_lock}"
+WAKEUNLOCK_FILE="${ASDS_WAKEUNLOCK_FILE:-/sys/power/wake_unlock}"
+TIMER_WAKELOCK="asds_timer"
+WARN_WAKELOCK="asds_warning"
 LOG_MAX_LINES="${ASDS_LOG_MAX_LINES:-500}"
 
 LOG_FILE="$RUN_DIR/shutdown_log.txt"
@@ -222,6 +228,16 @@ get_daemon_pid() {
 
 # --- CONFIGURATION MANAGEMENT ---
 
+acquire_wakelock() {
+    [ -w "$WAKELOCK_FILE" ] || return 0
+    printf '%s\n' "$1" > "$WAKELOCK_FILE" 2>/dev/null || true
+}
+
+release_wakelock() {
+    [ -w "$WAKEUNLOCK_FILE" ] || return 0
+    printf '%s\n' "$1" > "$WAKEUNLOCK_FILE" 2>/dev/null || true
+}
+
 reset_config_defaults() {
     INACTIVITY_TIMEOUT="$DEFAULT_INACTIVITY_TIMEOUT"
     WARN_TIME="$DEFAULT_WARN_TIME"
@@ -230,6 +246,7 @@ reset_config_defaults() {
     SKIP_IF_CHARGING="$DEFAULT_SKIP_IF_CHARGING"
     ENABLE_NOTIFICATIONS="$DEFAULT_ENABLE_NOTIFICATIONS"
     PROGRESS_NOTIFICATIONS="$DEFAULT_PROGRESS_NOTIFICATIONS"
+    KEEP_AWAKE="$DEFAULT_KEEP_AWAKE"
 }
 
 apply_config_pair() {
@@ -264,6 +281,10 @@ apply_config_pair() {
         PROGRESS_NOTIFICATIONS)
             [ "$_v" -le 1 ] || return 1
             PROGRESS_NOTIFICATIONS="$_v"
+            ;;
+        KEEP_AWAKE)
+            [ "$_v" -le 1 ] || return 1
+            KEEP_AWAKE="$_v"
             ;;
         *)
             return 1
@@ -319,6 +340,9 @@ ENABLE_NOTIFICATIONS=$ENABLE_NOTIFICATIONS
 
 # Post periodic remaining-time updates on poll ticks (1 = on, 0 = quiet)
 PROGRESS_NOTIFICATIONS=$PROGRESS_NOTIFICATIONS
+
+# Hold a partial wakelock while idle so deep sleep does not freeze the timer (1 = on, 0 = off)
+KEEP_AWAKE=$KEEP_AWAKE
 EOF
     chmod 644 "$_tmp" 2>/dev/null || true
     mv -f "$_tmp" "$CONFIG_FILE"
@@ -380,6 +404,7 @@ show_config() {
     echo " SKIP_IF_CHARGING       = $SKIP_IF_CHARGING"
     echo " ENABLE_NOTIFICATIONS   = $ENABLE_NOTIFICATIONS"
     echo " PROGRESS_NOTIFICATIONS = $PROGRESS_NOTIFICATIONS"
+    echo " KEEP_AWAKE             = $KEEP_AWAKE"
     echo "=========================================="
 }
 
@@ -391,6 +416,8 @@ cleanup_daemon() {
         wait "$SLEEP_PID" 2>/dev/null || true
         SLEEP_PID=""
     fi
+    release_wakelock "$TIMER_WAKELOCK"
+    release_wakelock "$WARN_WAKELOCK"
     rm -f "$PID_FILE" "$WARN_FILE"
     log_msg "Daemon stopped."
 }
@@ -494,6 +521,11 @@ run_daemon() {
                 grant_notif_perms
                 send_notif "Shutdown Snoozed" "Added $(( SNOOZE_TIME / 60 ))m. Next alert in approx ${_rem_mins}m." && NOTIF_STARTUP_DONE=1
             fi
+            if [ "$KEEP_AWAKE" -eq 1 ]; then
+                acquire_wakelock "$TIMER_WAKELOCK"
+            else
+                release_wakelock "$TIMER_WAKELOCK"
+            fi
             _sleep_for="$CHECK_INTERVAL"
             [ "$_rem" -lt "$_sleep_for" ] && _sleep_for="$_rem"
             sleep_interruptible "$_sleep_for"
@@ -507,6 +539,7 @@ run_daemon() {
 
         # 4. Charging bypass
         if [ "$SKIP_IF_CHARGING" -eq 1 ] && is_charging; then
+            release_wakelock "$TIMER_WAKELOCK"
             SCREEN_OFF_AT="$NOW"
             DEADLINE=$(( NOW + INACTIVITY_TIMEOUT ))
             write_atomic "$STATE_FILE" "$SCREEN_OFF_AT"
@@ -516,6 +549,7 @@ run_daemon() {
             _state_body="Device is charging. Timer suspended."
         # 5. Screen awake check (resets timer while in use)
         elif is_screen_on; then
+            release_wakelock "$TIMER_WAKELOCK"
             SCREEN_OFF_AT="$NOW"
             DEADLINE=$(( NOW + INACTIVITY_TIMEOUT ))
             write_atomic "$STATE_FILE" "$SCREEN_OFF_AT"
@@ -541,6 +575,11 @@ run_daemon() {
             REMAINING_SECS=$(( DEADLINE - NOW ))
 
             if [ "$REMAINING_SECS" -gt 0 ]; then
+                if [ "$KEEP_AWAKE" -eq 1 ]; then
+                    acquire_wakelock "$TIMER_WAKELOCK"
+                else
+                    release_wakelock "$TIMER_WAKELOCK"
+                fi
                 REMAINING_MINS=$(( (REMAINING_SECS + 59) / 60 ))
                 _state_title="Auto-Shutdown Monitoring"
                 _state_body="Device idle. Shutting down in approx ${REMAINING_MINS}m."
@@ -550,6 +589,10 @@ run_daemon() {
             else
                 IDLE_DURATION=$(( NOW - SCREEN_OFF_AT ))
                 log_msg "Inactivity limit reached (${IDLE_DURATION}s). Starting ${WARN_TIME}s warning."
+
+                # Always hold a temporary wakelock during the short warning countdown
+                # so deep sleep cannot stall the 60s countdown into hours.
+                acquire_wakelock "$WARN_WAKELOCK"
 
                 # Wake screen to display warning
                 input keyevent 224 >/dev/null 2>&1 || true
@@ -620,6 +663,7 @@ run_daemon() {
                 done
 
                 rm -f "$WARN_FILE"
+                release_wakelock "$WARN_WAKELOCK"
 
                 if [ "$ABORT_SHUTDOWN" -eq 1 ]; then
                     NOW=$(get_boottime_sec)
@@ -628,11 +672,17 @@ run_daemon() {
                     LAST_SEEN_ACT=$(get_last_user_activity)
                     log_msg "${ABORT_REASON}. Snoozing for ${SNOOZE_TIME}s."
                     send_notif "Shutdown Snoozed" "Activity detected. Snoozing for $(( SNOOZE_TIME / 60 )) minutes." && NOTIF_STARTUP_DONE=1
+                    if [ "$KEEP_AWAKE" -eq 1 ]; then
+                        acquire_wakelock "$TIMER_WAKELOCK"
+                    else
+                        release_wakelock "$TIMER_WAKELOCK"
+                    fi
                     _sleep_for="$CHECK_INTERVAL"
                     [ "$SNOOZE_TIME" -lt "$_sleep_for" ] && _sleep_for="$SNOOZE_TIME"
                     sleep_interruptible "$_sleep_for"
                     continue
                 else
+                    acquire_wakelock "$WARN_WAKELOCK"
                     execute_shutdown
                     cleanup_daemon
                     exit 0
@@ -813,6 +863,7 @@ show_status_json() {
     _skip_b="false"; [ "$SKIP_IF_CHARGING" -eq 1 ] && _skip_b="true"
     _notif_b="false"; [ "$ENABLE_NOTIFICATIONS" -eq 1 ] && _notif_b="true"
     _prog_b="false"; [ "$PROGRESS_NOTIFICATIONS" -eq 1 ] && _prog_b="true"
+    _awake_b="false"; [ "$KEEP_AWAKE" -eq 1 ] && _awake_b="true"
 
     cat << EOF
 {
@@ -833,7 +884,8 @@ show_status_json() {
     "check_interval": $CHECK_INTERVAL,
     "skip_if_charging": $_skip_b,
     "enable_notifications": $_notif_b,
-    "progress_notifications": $_prog_b
+    "progress_notifications": $_prog_b,
+    "keep_awake": $_awake_b
   }
 }
 EOF
@@ -873,7 +925,7 @@ show_status() {
     else
         echo " Daemon Status: STOPPED"
     fi
-    echo " Config       : Timeout=$(( INACTIVITY_TIMEOUT / 60 ))m | Warn=${WARN_TIME}s | Snooze=$(( SNOOZE_TIME / 60 ))m | SkipChg=$SKIP_IF_CHARGING"
+    echo " Config       : Timeout=$(( INACTIVITY_TIMEOUT / 60 ))m | Warn=${WARN_TIME}s | Snooze=$(( SNOOZE_TIME / 60 ))m | SkipChg=$SKIP_IF_CHARGING | KeepAwake=$KEEP_AWAKE"
     echo "=========================================="
 }
 
@@ -905,9 +957,10 @@ configure_menu() {
         echo " 5) Toggle Skip While Charging"
         echo " 6) Toggle Status Notifications"
         echo " 7) Toggle Progress Poll Notifications"
+        echo " 8) Toggle Exact Timer Wakelock (KEEP_AWAKE)"
         echo " 0) Back to Main Menu"
         echo "=========================================="
-        printf "Select an option [0-7]: "
+        printf "Select an option [0-8]: "
         read -r _c
         case "$_c" in
             1)
@@ -964,6 +1017,14 @@ configure_menu() {
                     set_config_values PROGRESS_NOTIFICATIONS 0
                 else
                     set_config_values PROGRESS_NOTIFICATIONS 1
+                fi
+                ;;
+            8)
+                load_config
+                if [ "$KEEP_AWAKE" -eq 1 ]; then
+                    set_config_values KEEP_AWAKE 0
+                else
+                    set_config_values KEEP_AWAKE 1
                 fi
                 ;;
             0|q|Q)

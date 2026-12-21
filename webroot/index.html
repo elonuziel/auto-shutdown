@@ -13,7 +13,7 @@
         <div class="brand-icon" aria-hidden="true">⏱</div>
         <div>
           <h1>Auto-Shutdown</h1>
-          <p class="subtitle">ASDS KernelSU Controller <span id="versionBadge">v2.2.0</span></p>
+          <p class="subtitle">ASDS KernelSU Controller <span id="versionBadge">v2.3.0</span></p>
         </div>
       </div>
       <span id="statusPill" class="pill pill-muted">Checking…</span>
@@ -117,6 +117,14 @@
             <small>Update ongoing notification every check interval</small>
           </div>
           <input id="cfgProgressNotifs" type="checkbox" />
+        </label>
+
+        <label class="toggle-row">
+          <div>
+            <strong>Exact Timer (Prevent Sleep Stall)</strong>
+            <small>Hold partial wakelock while screen is off so countdown fires on time</small>
+          </div>
+          <input id="cfgKeepAwake" type="checkbox" />
         </label>
 
         <div class="form-actions">

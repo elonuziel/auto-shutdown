@@ -67,6 +67,7 @@ CHECK_INTERVAL=900
 SKIP_IF_CHARGING=0
 ENABLE_NOTIFICATIONS=1
 PROGRESS_NOTIFICATIONS=1
+KEEP_AWAKE=1
 EOF
         chmod 644 "$_cfg_file"
         echo "[+] Created default config at $_cfg_file"

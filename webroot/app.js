@@ -12,7 +12,7 @@
 
   // Demo state used only when opened in a desktop browser outside KernelSU
   const mockState = {
-    version: "v2.2.0",
+    version: "v2.3.0",
     running: true,
     pid: 4824,
     screen_on: false,
@@ -29,7 +29,8 @@
       check_interval: 900,
       skip_if_charging: false,
       enable_notifications: true,
-      progress_notifications: true
+      progress_notifications: true,
+      keep_awake: true
     }
   };
 
@@ -141,7 +142,7 @@
 
   function renderStatus(data) {
     currentStatus = data;
-    document.getElementById("versionBadge").textContent = data.version || "v2.2.0";
+    document.getElementById("versionBadge").textContent = data.version || "v2.3.0";
 
     const pill = document.getElementById("statusPill");
     const btnToggle = document.getElementById("btnToggle");
@@ -205,6 +206,7 @@
       document.getElementById("cfgSkipCharging").checked = Boolean(data.config.skip_if_charging);
       document.getElementById("cfgEnableNotifs").checked = Boolean(data.config.enable_notifications);
       document.getElementById("cfgProgressNotifs").checked = Boolean(data.config.progress_notifications);
+      document.getElementById("cfgKeepAwake").checked = data.config.keep_awake !== false;
     }
   }
 
@@ -312,6 +314,7 @@
       const skipChg = document.getElementById("cfgSkipCharging").checked ? 1 : 0;
       const enableNotif = document.getElementById("cfgEnableNotifs").checked ? 1 : 0;
       const progNotif = document.getElementById("cfgProgressNotifs").checked ? 1 : 0;
+      const keepAwake = document.getElementById("cfgKeepAwake").checked ? 1 : 0;
 
       const args = [
         `INACTIVITY_TIMEOUT=${timeoutSecs}`,
@@ -320,7 +323,8 @@
         `CHECK_INTERVAL=${checkSecs}`,
         `SKIP_IF_CHARGING=${skipChg}`,
         `ENABLE_NOTIFICATIONS=${enableNotif}`,
-        `PROGRESS_NOTIFICATIONS=${progNotif}`
+        `PROGRESS_NOTIFICATIONS=${progNotif}`,
+        `KEEP_AWAKE=${keepAwake}`
       ].join(" ");
 
       const res = await runAsds(`set ${args}`);

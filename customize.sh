@@ -7,7 +7,7 @@
 SKIPUNZIP=0
 
 ui_print "************************************************"
-ui_print "   Auto-Shutdown Daemon (ASDS) v2.2.0           "
+ui_print "   Auto-Shutdown Daemon (ASDS) v2.3.0           "
 if [ "$KSU" = "true" ]; then
     ui_print "   Environment: KernelSU / BakaSU (${KSU_VER:-ok})"
 elif [ "$APATCH" = "true" ]; then
@@ -50,6 +50,9 @@ ENABLE_NOTIFICATIONS=1
 
 # Post periodic remaining-time updates on poll ticks (1 = on, 0 = quiet)
 PROGRESS_NOTIFICATIONS=1
+
+# Hold a partial wakelock while idle so deep sleep does not freeze the timer (1 = on, 0 = off)
+KEEP_AWAKE=1
 EOF
     chmod 644 "$CONFIG_FILE"
 else

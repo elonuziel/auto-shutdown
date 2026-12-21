@@ -113,6 +113,7 @@ Settings persist across module updates in `/data/adb/auto_shutdown/config.sh` an
 | `SKIP_IF_CHARGING` | `0` | `1` pauses the inactivity timer while charging. |
 | `ENABLE_NOTIFICATIONS` | `1` | `1` enables Android status-bar notifications via UID 2000. |
 | `PROGRESS_NOTIFICATIONS` | `1` | `1` posts periodic countdown updates on each poll tick. |
+| `KEEP_AWAKE` | `1` | `1` holds a partial wakelock while screen is off so deep sleep does not stall the countdown (`asds_warning` is always held during the 60s warning). |
 
 ---
 
