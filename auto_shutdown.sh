@@ -10,7 +10,7 @@ export PATH="/system/bin:/system/xbin:/vendor/bin:/data/adb/ksu/bin:/data/adb/ap
 SH_BIN="${ASDS_SH:-/system/bin/sh}"
 [ -x "$SH_BIN" ] || SH_BIN="$(command -v sh)"
 
-ASDS_VERSION="v2.4.1"
+ASDS_VERSION="v2.4.2"
 
 case "$0" in
     */*) MODDIR="${0%/*}" ;;
@@ -654,6 +654,10 @@ run_daemon() {
             LAST_SEEN_ACT=$(get_last_user_activity)
             _state_title="Auto-Shutdown Active"
             _state_body="Screen is ON. Timer resets until screen turns off."
+            # Use rtcwake even while screen is ON so turning the screen off
+            # mid-interval cannot freeze a CLOCK_MONOTONIC `sleep 900` in mem suspend.
+            _use_rtc_sleep=1
+            _arm_secs="$INACTIVITY_TIMEOUT"
         else
             # Check if user woke/interacted with device between polling intervals
             _curr_act=$(get_last_user_activity)
