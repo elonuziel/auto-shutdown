@@ -10,7 +10,7 @@ export PATH="/system/bin:/system/xbin:/vendor/bin:/data/adb/ksu/bin:/data/adb/ap
 SH_BIN="${ASDS_SH:-/system/bin/sh}"
 [ -x "$SH_BIN" ] || SH_BIN="$(command -v sh)"
 
-ASDS_VERSION="v2.4.2"
+ASDS_VERSION="v2.4.3"
 
 case "$0" in
     */*) MODDIR="${0%/*}" ;;
@@ -823,7 +823,11 @@ start_daemon() {
         return 0
     fi
     rm -f "$STOP_FILE" "$WARN_FILE"
-    "$SH_BIN" "$0" --worker </dev/null >/dev/null 2>&1 &
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$SH_BIN" "$0" --worker </dev/null >/dev/null 2>&1 &
+    else
+        "$SH_BIN" "$0" --worker </dev/null >/dev/null 2>&1 &
+    fi
     _tries=0
     NEW_PID=""
     while [ "$_tries" -lt 20 ]; do
