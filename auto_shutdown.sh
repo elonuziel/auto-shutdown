@@ -10,7 +10,7 @@ export PATH="/system/bin:/system/xbin:/vendor/bin:/data/adb/ksu/bin:/data/adb/ap
 SH_BIN="${ASDS_SH:-/system/bin/sh}"
 [ -x "$SH_BIN" ] || SH_BIN="$(command -v sh)"
 
-ASDS_VERSION="v2.3.0"
+ASDS_VERSION="v2.4.0"
 
 case "$0" in
     */*) MODDIR="${0%/*}" ;;
@@ -43,6 +43,8 @@ RUN_DIR="${ASDS_RUN_DIR:-/data/local/tmp}"
 PROC_UPTIME_FILE="${ASDS_PROC_UPTIME:-/proc/uptime}"
 WAKELOCK_FILE="${ASDS_WAKELOCK_FILE:-/sys/power/wake_lock}"
 WAKEUNLOCK_FILE="${ASDS_WAKEUNLOCK_FILE:-/sys/power/wake_unlock}"
+RTC_WAKEALARM_FILE="${ASDS_RTC_WAKEALARM_FILE:-/sys/class/rtc/rtc0/wakealarm}"
+RTC_EPOCH_FILE="${ASDS_RTC_EPOCH_FILE:-/sys/class/rtc/rtc0/since_epoch}"
 TIMER_WAKELOCK="asds_timer"
 WARN_WAKELOCK="asds_warning"
 LOG_MAX_LINES="${ASDS_LOG_MAX_LINES:-500}"
@@ -215,10 +217,23 @@ execute_shutdown() {
     /system/bin/reboot -p >/dev/null 2>&1 || reboot -p
 }
 
+is_daemon_pid() {
+    _dpid="$1"
+    is_uint "$_dpid" && kill -0 "$_dpid" 2>/dev/null || return 1
+    if [ -r "/proc/$_dpid/cmdline" ]; then
+        _dcmd=$(tr '\0' ' ' < "/proc/$_dpid/cmdline" 2>/dev/null || true)
+        case "$_dcmd" in
+            *auto_shutdown*) return 0 ;;
+            *) return 1 ;;
+        esac
+    fi
+    return 0
+}
+
 get_daemon_pid() {
     if [ -f "$PID_FILE" ]; then
         _pid=$(cat "$PID_FILE" 2>/dev/null)
-        if is_uint "$_pid" && kill -0 "$_pid" 2>/dev/null; then
+        if is_daemon_pid "$_pid"; then
             printf '%s\n' "$_pid"
             return 0
         fi
@@ -236,6 +251,43 @@ acquire_wakelock() {
 release_wakelock() {
     [ -w "$WAKEUNLOCK_FILE" ] || return 0
     printf '%s\n' "$1" > "$WAKEUNLOCK_FILE" 2>/dev/null || true
+}
+
+clear_rtc_wakealarm() {
+    [ -w "$RTC_WAKEALARM_FILE" ] || return 1
+    printf '0\n' > "$RTC_WAKEALARM_FILE" 2>/dev/null || return 1
+    return 0
+}
+
+# Schedule a one-shot hardware RTC wakealarm using since_epoch so Qualcomm
+# offset RTCs (e.g. pm8953_rtc stuck in 1972) wake at the exact delay.
+set_rtc_wakealarm() {
+    _delay="$1"
+    is_uint "$_delay" && [ "$_delay" -gt 0 ] || return 1
+    [ -w "$RTC_WAKEALARM_FILE" ] || return 1
+    [ -r "$RTC_EPOCH_FILE" ] || return 1
+    _rtc_now=$(cat "$RTC_EPOCH_FILE" 2>/dev/null)
+    is_uint "$_rtc_now" || return 1
+    printf '0\n' > "$RTC_WAKEALARM_FILE" 2>/dev/null || return 1
+    _rtc_target=$(( _rtc_now + _delay ))
+    printf '%s\n' "$_rtc_target" > "$RTC_WAKEALARM_FILE" 2>/dev/null || return 1
+    return 0
+}
+
+# Keep timer accurate across deep sleep. Prefer a zero-drain RTC wakealarm;
+# fall back to a partial wakelock only if RTC wakealarm is unavailable.
+arm_idle_wake() {
+    _arm_secs="$1"
+    if [ "$KEEP_AWAKE" -eq 1 ]; then
+        if set_rtc_wakealarm "$_arm_secs"; then
+            release_wakelock "$TIMER_WAKELOCK"
+        else
+            acquire_wakelock "$TIMER_WAKELOCK"
+        fi
+    else
+        clear_rtc_wakealarm >/dev/null 2>&1 || true
+        release_wakelock "$TIMER_WAKELOCK"
+    fi
 }
 
 reset_config_defaults() {
@@ -341,7 +393,7 @@ ENABLE_NOTIFICATIONS=$ENABLE_NOTIFICATIONS
 # Post periodic remaining-time updates on poll ticks (1 = on, 0 = quiet)
 PROGRESS_NOTIFICATIONS=$PROGRESS_NOTIFICATIONS
 
-# Hold a partial wakelock while idle so deep sleep does not freeze the timer (1 = on, 0 = off)
+# Wake on time during deep sleep (1 = one-shot RTC wakealarm with wakelock fallback, 0 = off)
 KEEP_AWAKE=$KEEP_AWAKE
 EOF
     chmod 644 "$_tmp" 2>/dev/null || true
@@ -416,6 +468,7 @@ cleanup_daemon() {
         wait "$SLEEP_PID" 2>/dev/null || true
         SLEEP_PID=""
     fi
+    clear_rtc_wakealarm >/dev/null 2>&1 || true
     release_wakelock "$TIMER_WAKELOCK"
     release_wakelock "$WARN_WAKELOCK"
     rm -f "$PID_FILE" "$WARN_FILE"
@@ -453,10 +506,10 @@ sleep_interruptible() {
 
 run_daemon() {
     mkdir -p "$RUN_DIR" 2>/dev/null
-    # Prevent duplicate workers if already active
+    # Prevent duplicate workers if already active (verify cmdline to avoid PID reuse)
     if [ -f "$PID_FILE" ]; then
         _existing=$(cat "$PID_FILE" 2>/dev/null)
-        if is_uint "$_existing" && [ "$_existing" != "$$" ] && kill -0 "$_existing" 2>/dev/null; then
+        if is_daemon_pid "$_existing" && [ "$_existing" != "$$" ]; then
             exit 0
         fi
     fi
@@ -521,11 +574,7 @@ run_daemon() {
                 grant_notif_perms
                 send_notif "Shutdown Snoozed" "Added $(( SNOOZE_TIME / 60 ))m. Next alert in approx ${_rem_mins}m." && NOTIF_STARTUP_DONE=1
             fi
-            if [ "$KEEP_AWAKE" -eq 1 ]; then
-                acquire_wakelock "$TIMER_WAKELOCK"
-            else
-                release_wakelock "$TIMER_WAKELOCK"
-            fi
+            arm_idle_wake "$_rem"
             _sleep_for="$CHECK_INTERVAL"
             [ "$_rem" -lt "$_sleep_for" ] && _sleep_for="$_rem"
             sleep_interruptible "$_sleep_for"
@@ -539,6 +588,7 @@ run_daemon() {
 
         # 4. Charging bypass
         if [ "$SKIP_IF_CHARGING" -eq 1 ] && is_charging; then
+            clear_rtc_wakealarm >/dev/null 2>&1 || true
             release_wakelock "$TIMER_WAKELOCK"
             SCREEN_OFF_AT="$NOW"
             DEADLINE=$(( NOW + INACTIVITY_TIMEOUT ))
@@ -549,6 +599,7 @@ run_daemon() {
             _state_body="Device is charging. Timer suspended."
         # 5. Screen awake check (resets timer while in use)
         elif is_screen_on; then
+            clear_rtc_wakealarm >/dev/null 2>&1 || true
             release_wakelock "$TIMER_WAKELOCK"
             SCREEN_OFF_AT="$NOW"
             DEADLINE=$(( NOW + INACTIVITY_TIMEOUT ))
@@ -575,11 +626,7 @@ run_daemon() {
             REMAINING_SECS=$(( DEADLINE - NOW ))
 
             if [ "$REMAINING_SECS" -gt 0 ]; then
-                if [ "$KEEP_AWAKE" -eq 1 ]; then
-                    acquire_wakelock "$TIMER_WAKELOCK"
-                else
-                    release_wakelock "$TIMER_WAKELOCK"
-                fi
+                arm_idle_wake "$REMAINING_SECS"
                 REMAINING_MINS=$(( (REMAINING_SECS + 59) / 60 ))
                 _state_title="Auto-Shutdown Monitoring"
                 _state_body="Device idle. Shutting down in approx ${REMAINING_MINS}m."
@@ -672,11 +719,7 @@ run_daemon() {
                     LAST_SEEN_ACT=$(get_last_user_activity)
                     log_msg "${ABORT_REASON}. Snoozing for ${SNOOZE_TIME}s."
                     send_notif "Shutdown Snoozed" "Activity detected. Snoozing for $(( SNOOZE_TIME / 60 )) minutes." && NOTIF_STARTUP_DONE=1
-                    if [ "$KEEP_AWAKE" -eq 1 ]; then
-                        acquire_wakelock "$TIMER_WAKELOCK"
-                    else
-                        release_wakelock "$TIMER_WAKELOCK"
-                    fi
+                    arm_idle_wake "$SNOOZE_TIME"
                     _sleep_for="$CHECK_INTERVAL"
                     [ "$SNOOZE_TIME" -lt "$_sleep_for" ] && _sleep_for="$SNOOZE_TIME"
                     sleep_interruptible "$_sleep_for"
