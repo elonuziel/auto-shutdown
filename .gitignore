@@ -34,11 +34,6 @@ Desktop.ini
 *.tar
 *.rar
 
-# Test files
-test/
-tests/
-*.test.sh
-
 # Personal notes
 notes.md
 TODO.md
